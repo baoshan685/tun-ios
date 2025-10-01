@@ -1,0 +1,441 @@
+//
+//  APIService.swift
+//  tun-ios
+//
+//  Created by Assistant on 2025-01-17.
+//
+
+import Foundation
+import Combine
+import UIKit
+
+// AI相关类型定义
+struct AIRecognitionRequest: Codable {
+    let image: Data
+    let options: AIRecognitionOptions?
+}
+
+struct AIRecognitionOptions: Codable {
+    let includePrice: Bool
+    let includeExpiry: Bool
+    let includeConsumption: Bool
+    
+    enum CodingKeys: String, CodingKey {
+        case includePrice = "include_price"
+        case includeExpiry = "include_expiry"
+        case includeConsumption = "include_consumption"
+    }
+}
+
+struct AIRecognitionResponse: Codable {
+    let success: Bool
+    let data: AIRecognitionResponseData?
+    let message: String?
+    let error: String?
+}
+
+struct AIRecognitionResponseData: Codable {
+    let result: AIRecognitionResult
+    let processingTime: Double?
+    let apiUsage: APIUsageInfo?
+    
+    enum CodingKeys: String, CodingKey {
+        case result
+        case processingTime = "processing_time"
+        case apiUsage = "api_usage"
+    }
+}
+
+struct APIUsageInfo: Codable {
+    let tokensUsed: Int?
+    let cost: Double?
+    
+    enum CodingKeys: String, CodingKey {
+        case tokensUsed = "tokens_used"
+        case cost
+    }
+}
+
+struct AIServiceStatusResponse: Codable {
+    let success: Bool
+    let data: AIServiceStatus?
+    let message: String?
+}
+
+struct AIServiceStatus: Codable {
+    let available: Bool
+    let provider: String
+    let responseTime: Double?
+    let lastCheck: Date
+    
+    enum CodingKeys: String, CodingKey {
+        case available, provider
+        case responseTime = "response_time"
+        case lastCheck = "last_check"
+    }
+}
+
+// 从 AIRecognition.swift 导入的类型（为了编译通过，我们重新定义）
+struct AIRecognitionResult: Codable {
+    let id: String
+    let recognitionType: String
+    let name: String
+    let category: String
+    let brand: String
+    let price: Double?
+    let quantity: Double
+    let unit: String
+    let location: String
+    let confidence: Double
+    let expiryDays: Int
+    let recognizedAt: Date
+    let imageUrl: String?
+    let extractedInfo: [String: String]
+    let purchaseDate: Date?
+    let productionDate: Date?
+    let shelfLife: Int?
+    let shelfLifeUnit: String?
+    let expiryDate: Date?
+    let consumptionRate: ConsumptionRate?
+    
+    enum CodingKeys: String, CodingKey {
+        case id, recognitionType, name, category, brand, price, quantity, unit, location, confidence
+        case expiryDays = "expiry_days"
+        case recognizedAt = "recognized_at"
+        case imageUrl = "image_url"
+        case extractedInfo = "extracted_info"
+        case purchaseDate = "purchase_date"
+        case productionDate = "production_date"
+        case shelfLife = "shelf_life"
+        case shelfLifeUnit = "shelf_life_unit"
+        case expiryDate = "expiry_date"
+        case consumptionRate = "consumption_rate"
+    }
+}
+
+struct UserResponse: Codable {
+    let data: User
+    let message: String?
+}
+
+struct MessageResponse: Codable {
+    let message: String
+    let success: Bool
+}
+
+struct FeedbackData: Codable {
+    let type: String
+    let content: String
+    let rating: Int?
+    let metadata: [String: String]
+    let timestamp: String
+}
+
+struct EmptyResponse: Codable {
+    let success: Bool
+    let message: String?
+}
+
+// MARK: - API Service
+class APIService {
+    static let shared = APIService()
+    private let networkService = NetworkService.shared
+    private var cancellables = Set<AnyCancellable>()
+    
+    private init() {}
+    
+    // MARK: - Auth API
+    func login(_ request: LoginRequest) -> AnyPublisher<AuthResponse, NetworkError> {
+        return networkService.request(APIRequest.login(request), responseType: AuthResponse.self)
+    }
+    
+    func register(_ request: RegisterRequest) -> AnyPublisher<AuthResponse, NetworkError> {
+        return networkService.request(APIRequest.register(request), responseType: AuthResponse.self)
+    }
+    
+    func logout() -> AnyPublisher<MessageResponse, NetworkError> {
+        return networkService.request(APIRequest.logout, responseType: MessageResponse.self)
+    }
+    
+    func refreshToken(_ request: RefreshTokenRequest) -> AnyPublisher<AuthResponse, NetworkError> {
+        return networkService.request(APIRequest.refreshToken(request), responseType: AuthResponse.self)
+    }
+    
+    func updateProfile(_ request: UpdateProfileRequest) -> AnyPublisher<UserResponse, NetworkError> {
+        return networkService.request(APIRequest.updateProfile(request), responseType: UserResponse.self)
+    }
+    
+    func changePassword(_ request: ChangePasswordRequest) -> AnyPublisher<MessageResponse, NetworkError> {
+        return networkService.request(APIRequest.changePassword(request), responseType: MessageResponse.self)
+    }
+    
+    // MARK: - Items API
+    func getItem(id: Int) -> AnyPublisher<ItemResponse, NetworkError> {
+        return networkService.request(APIRequest.getItem(id: id), responseType: ItemResponse.self)
+    }
+    
+    func deleteItem(id: Int) -> AnyPublisher<MessageResponse, NetworkError> {
+        return networkService.request(APIRequest.deleteItem(id: id), responseType: MessageResponse.self)
+    }
+    
+    func getItems() -> AnyPublisher<[Item], NetworkError> {
+        return networkService.request(APIRequest.getItems(), responseType: [Item].self)
+    }
+    
+    func createItem(_ request: CreateItemRequest) -> AnyPublisher<ItemResponse, NetworkError> {
+        return networkService.request(APIRequest.createItem(request), responseType: ItemResponse.self)
+    }
+    
+    func updateItem(id: Int, request: UpdateItemRequest) -> AnyPublisher<ItemResponse, NetworkError> {
+        return networkService.request(APIRequest.updateItem(id, request), responseType: ItemResponse.self)
+    }
+    
+        
+        
+    // MARK: - Helper Methods
+    private func createMultipartFormData(imageData: Data, options: [String: Any]? = nil) -> Data {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var formData = Data()
+        
+        // 添加边界
+        formData.append("--\(boundary)\r\n".data(using: .utf8)!)
+        formData.append("Content-Disposition: form-data; name=\"image\"; filename=\"image.jpg\"\r\n".data(using: .utf8)!)
+        formData.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        formData.append(imageData)
+        formData.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        
+        return formData
+    }
+
+    // MARK: - AI Recognition API
+    func recognizeImage(_ imageData: Data, options: AIRecognitionOptions?) -> AnyPublisher<AIRecognitionResponse, NetworkError> {
+        let request = AIRecognitionRequest(image: imageData, options: options)
+        return networkService.request(APIRequest.recognizeImage(request), responseType: AIRecognitionResponse.self)
+    }
+    
+    func getAIServiceStatus() -> AnyPublisher<AIServiceStatusResponse, NetworkError> {
+        return networkService.request(APIRequest.getAIServiceStatus, responseType: AIServiceStatusResponse.self)
+    }
+    
+    // MARK: - Feedback API
+    func submitFeedback(_ feedbackData: FeedbackData) -> AnyPublisher<MessageResponse, NetworkError> {
+        return networkService.request(APIRequest.submitFeedback(feedbackData), responseType: MessageResponse.self)
+    }
+    
+    // MARK: - Locations API
+    func getLocations() -> AnyPublisher<[Location], NetworkError> {
+        return networkService.request(APIRequest.getLocations, responseType: [Location].self)
+    }
+    
+    func getLocation(id: Int) -> AnyPublisher<Location, NetworkError> {
+        return networkService.request(APIRequest.getLocation(id: id), responseType: Location.self)
+    }
+    
+    func createLocation(_ request: CreateLocationRequest) -> AnyPublisher<Location, NetworkError> {
+        return networkService.request(APIRequest.createLocation(request), responseType: Location.self)
+    }
+    
+    func updateLocation(id: Int, request: UpdateLocationRequest) -> AnyPublisher<Location, NetworkError> {
+        return networkService.request(APIRequest.updateLocation(id: id, request), responseType: Location.self)
+    }
+    
+    func deleteLocation(id: Int) -> AnyPublisher<MessageResponse, NetworkError> {
+        return networkService.request(APIRequest.deleteLocation(id: id), responseType: MessageResponse.self)
+    }
+    
+    // MARK: - Sub Locations API
+    func getSubLocations(locationId: Int) -> AnyPublisher<[SubLocation], NetworkError> {
+        return networkService.request(APIRequest.getSubLocations(locationId: locationId), responseType: [SubLocation].self)
+    }
+    
+    func createSubLocation(_ request: CreateSubLocationRequest) -> AnyPublisher<SubLocation, NetworkError> {
+        return networkService.request(APIRequest.createSubLocation(request), responseType: SubLocation.self)
+    }
+    
+    func updateSubLocation(id: Int, request: UpdateSubLocationRequest) -> AnyPublisher<SubLocation, NetworkError> {
+        return networkService.request(APIRequest.updateSubLocation(id: id, request), responseType: SubLocation.self)
+    }
+    
+    func deleteSubLocation(id: Int) -> AnyPublisher<MessageResponse, NetworkError> {
+        return networkService.request(APIRequest.deleteSubLocation(id: id), responseType: MessageResponse.self)
+    }
+}
+
+// MARK: - Request Types
+struct CreateItemRequest: Codable {
+    let name: String
+    let category: ItemCategory
+    let brand: String?
+    let quantity: Double
+    let unit: String
+    let price: Double?
+    let purchaseDate: Date?
+    let productionDate: Date?
+    let shelfLife: Int?
+    let shelfLifeUnit: String?
+    let expiryDate: Date?
+    let location: String
+    let subLocation: String?
+    let notes: String?
+    let images: [String]?
+    let barcode: String?
+    let tags: [String]?
+    let consumptionRate: ConsumptionRate?
+}
+
+struct UpdateProfileRequest: Codable {
+    let username: String?
+    let email: String?
+    let avatar: String?
+}
+
+struct ChangePasswordRequest: Codable {
+    let currentPassword: String
+    let newPassword: String
+}
+
+struct ItemResponse: Codable {
+    let success: Bool
+    let data: Item
+    let message: String?
+}
+
+
+// MARK: - API Request Implementation
+enum APIRequest: NetworkRequest {
+    case login(LoginRequest)
+    case register(RegisterRequest)
+    case logout
+    case refreshToken(RefreshTokenRequest)
+    case updateProfile(UpdateProfileRequest)
+    case changePassword(ChangePasswordRequest)
+    case getItem(id: Int)
+    case deleteItem(id: Int)
+    case getItems(page: Int? = nil, limit: Int? = nil, category: Int? = nil, location: Int? = nil, search: String? = nil, status: String? = nil, sortBy: String? = nil, sortOrder: String? = nil)
+    case createItem(CreateItemRequest)
+    case updateItem(Int, UpdateItemRequest)
+    
+    // Locations
+    case getLocations
+    case getLocation(id: Int)
+    case createLocation(CreateLocationRequest)
+    case updateLocation(id: Int, UpdateLocationRequest)
+    case deleteLocation(id: Int)
+    
+    // Sub Locations
+    case getSubLocations(locationId: Int)
+    case createSubLocation(CreateSubLocationRequest)
+    case updateSubLocation(id: Int, UpdateSubLocationRequest)
+    case deleteSubLocation(id: Int)
+    case recognizeImage(AIRecognitionRequest)
+    case getAIServiceStatus
+    case submitFeedback(FeedbackData)
+    
+    var path: String {
+        switch self {
+        case .login:
+            return "/auth/login"
+        case .register:
+            return "/auth/register"
+        case .logout:
+            return "/auth/logout"
+        case .refreshToken:
+            return "/auth/refresh"
+        case .updateProfile:
+            return "/users/profile"
+        case .changePassword:
+            return "/users/password"
+        case .getItem(let id):
+            return "/items/\(id)"
+        case .deleteItem(let id):
+            return "/items/\(id)"
+        case .recognizeImage:
+            return "/ai/recognize"
+        case .getItems:
+            return "/items"
+        case .createItem:
+            return "/items"
+        case .updateItem(let id, _):
+            return "/items/\(id)"
+        case .getAIServiceStatus:
+            return "/ai/status"
+        case .submitFeedback:
+            return "/feedback"
+            
+        // Locations
+        case .getLocations:
+            return "/locations"
+        case .getLocation(let id):
+            return "/locations/\(id)"
+        case .createLocation:
+            return "/locations"
+        case .updateLocation(let id, _):
+            return "/locations/\(id)"
+        case .deleteLocation(let id):
+            return "/locations/\(id)"
+            
+        // Sub Locations
+        case .getSubLocations(let locationId):
+            return "/locations/\(locationId)/sublocations"
+        case .createSubLocation:
+            return "/sublocations"
+        case .updateSubLocation(let id, _):
+            return "/sublocations/\(id)"
+        case .deleteSubLocation(let id):
+            return "/sublocations/\(id)"
+        }
+    }
+    
+    var method: HTTPMethod {
+        switch self {
+        case .login, .register, .refreshToken, .createItem, .createLocation, .createSubLocation, .recognizeImage, .submitFeedback:
+            return .POST
+        case .updateProfile, .changePassword, .updateItem, .updateLocation, .updateSubLocation:
+            return .PUT
+        case .logout, .deleteItem, .deleteLocation, .deleteSubLocation:
+            return .DELETE
+        case .getItems, .getAIServiceStatus:
+            return .GET
+        default:
+            return .GET
+        }
+    }
+    
+    var parameters: [String: Any]? {
+        return nil
+    }
+    
+    var body: Data? {
+        switch self {
+        case .login(let request):
+            return try? JSONEncoder().encode(request)
+        case .register(let request):
+            return try? JSONEncoder().encode(request)
+        case .refreshToken(let request):
+            return try? JSONEncoder().encode(request)
+        case .updateProfile(let request):
+            return try? JSONEncoder().encode(request)
+        case .changePassword(let request):
+            return try? JSONEncoder().encode(request)
+        case .createItem(let request):
+            return try? JSONEncoder().encode(request)
+        case .updateItem(_, let request):
+            return try? JSONEncoder().encode(request)
+        case .createLocation(let request):
+            return try? JSONEncoder().encode(request)
+        case .updateLocation(_, let request):
+            return try? JSONEncoder().encode(request)
+        case .createSubLocation(let request):
+            return try? JSONEncoder().encode(request)
+        case .updateSubLocation(_, let request):
+            return try? JSONEncoder().encode(request)
+        case .recognizeImage(let request):
+            return try? JSONEncoder().encode(request)
+        case .submitFeedback(let feedbackData):
+            return try? JSONEncoder().encode(feedbackData)
+        default:
+            return nil
+        }
+    }
+    
+}

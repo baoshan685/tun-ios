@@ -1,0 +1,91 @@
+//
+//  NetworkService.swift
+//  tun-ios
+//
+//  Created by Assistant on 2025-01-17.
+//
+
+import Foundation
+import Combine
+
+// 这里会使用NetworkTypes.swift中定义的类型
+
+// MARK: - Network Service
+class NetworkService {
+    static let shared = NetworkService()
+    
+    private let session: URLSession
+    private let decoder: JSONDecoder
+    private let encoder: JSONEncoder
+    
+    private init() {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30.0
+        config.timeoutIntervalForResource = 60.0
+        
+        self.session = URLSession(configuration: config)
+        
+        self.decoder = JSONDecoder()
+        self.decoder.dateDecodingStrategy = .iso8601
+        
+        self.encoder = JSONEncoder()
+        self.encoder.dateEncodingStrategy = .iso8601
+    }
+    
+    func request<T: Codable>(_ request: NetworkRequest, responseType: T.Type) -> AnyPublisher<T, NetworkError> {
+        guard let url = URL(string: request.baseURL + request.path) else {
+            return Fail(error: NetworkError.invalidURL).eraseToAnyPublisher()
+        }
+        
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = request.method.rawValue
+        urlRequest.timeoutInterval = request.timeout
+        
+        // 设置headers
+        request.headers?.forEach { key, value in
+            urlRequest.setValue(value, forHTTPHeaderField: key)
+        }
+        
+        // 设置body
+        if let body = request.body {
+            urlRequest.httpBody = body
+        }
+        
+        return session.dataTaskPublisher(for: urlRequest)
+            .tryMap { data, response in
+                guard !data.isEmpty else {
+                    throw NetworkError.noData
+                }
+                
+                guard let httpResponse = response as? HTTPURLResponse else {
+                    throw NetworkError.unknown(NSError())
+                }
+                
+                switch httpResponse.statusCode {
+                case 200...299:
+                    return data
+                case 401:
+                    throw NetworkError.unauthorized
+                case 400...499:
+                    throw NetworkError.serverError(httpResponse.statusCode, "客户端错误")
+                case 500...599:
+                    throw NetworkError.serverError(httpResponse.statusCode, "服务器错误")
+                default:
+                    throw NetworkError.unknown(NSError())
+                }
+            }
+            .decode(type: T.self, decoder: decoder)
+            .mapError { error in
+                if error is NetworkError {
+                    return error as! NetworkError
+                } else if error is DecodingError {
+                    return NetworkError.decodingError(error)
+                } else {
+                    return NetworkError.unknown(error)
+                }
+            }
+            .receive(on: DispatchQueue.main)
+            .eraseToAnyPublisher()
+    }
+}
+

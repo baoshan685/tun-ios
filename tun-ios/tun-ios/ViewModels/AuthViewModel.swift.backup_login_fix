@@ -1,0 +1,568 @@
+//
+//  AuthViewModel.swift
+//  tun-ios
+//
+//  Created by Assistant on 2025-01-17.
+//
+
+import Foundation
+import Combine
+import SwiftUI
+
+
+// MARK: - Auth View Model
+class AuthViewModel: ObservableObject {
+    // MARK: - Published Properties
+    @Published var isLoading = false
+    @Published var errorMessage: String?
+    @Published var isAuthenticated = false
+    @Published var currentUser: User?
+    
+    // Login Form
+    @Published var loginEmail = ""
+    @Published var loginPassword = ""
+    @Published var rememberMe = false
+    
+    // Register Form
+    @Published var registerUsername = ""
+    @Published var registerEmail = ""
+    @Published var registerPassword = ""
+    @Published var confirmPassword = ""
+    @Published var acceptTerms = false
+    
+    // Validation
+    @Published var loginEmailError: String?
+    @Published var loginPasswordError: String?
+    @Published var registerUsernameError: String?
+    @Published var registerEmailError: String?
+    @Published var registerPasswordError: String?
+    @Published var confirmPasswordError: String?
+    
+    // MARK: - Private Properties
+    private let apiService = APIService.shared
+    private let tokenManager = TokenManager.shared
+    private var cancellables = Set<AnyCancellable>()
+    
+    // MARK: - Computed Properties
+    var isLoginFormValid: Bool {
+        return !loginEmail.isEmpty &&
+               !loginPassword.isEmpty &&
+               loginEmailError == nil &&
+               loginPasswordError == nil
+    }
+    
+    var isRegisterFormValid: Bool {
+        return !registerUsername.isEmpty &&
+               !registerEmail.isEmpty &&
+               !registerPassword.isEmpty &&
+               !confirmPassword.isEmpty &&
+               acceptTerms &&
+               registerUsernameError == nil &&
+               registerEmailError == nil &&
+               registerPasswordError == nil &&
+               confirmPasswordError == nil
+    }
+    
+    // MARK: - Initialization
+    init() {
+        setupBindings()
+        observeAuthState()
+    }
+    
+    private func setupBindings() {
+        // Login email validation
+        $loginEmail
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] email in
+                self?.validateLoginEmail(email)
+            }
+            .store(in: &cancellables)
+        
+        // Login password validation
+        $loginPassword
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] password in
+                self?.validateLoginPassword(password)
+            }
+            .store(in: &cancellables)
+        
+        // Register username validation
+        $registerUsername
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] username in
+                self?.validateUsername(username)
+            }
+            .store(in: &cancellables)
+        
+        // Register email validation
+        $registerEmail
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] email in
+                self?.validateRegisterEmail(email)
+            }
+            .store(in: &cancellables)
+        
+        // Register password validation
+        $registerPassword
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] password in
+                self?.validateRegisterPassword(password)
+            }
+            .store(in: &cancellables)
+        
+        // Confirm password validation
+        Publishers.CombineLatest($registerPassword, $confirmPassword)
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] password, confirmPassword in
+                self?.validateConfirmPassword(password, confirmPassword)
+            }
+            .store(in: &cancellables)
+    }
+    
+    private func observeAuthState() {
+        tokenManager.$isAuthenticated
+            .receive(on: DispatchQueue.main)
+            .assign(to: \.isAuthenticated, on: self)
+            .store(in: &cancellables)
+        
+        tokenManager.$currentUser
+            .receive(on: DispatchQueue.main)
+            .assign(to: \.currentUser, on: self)
+            .store(in: &cancellables)
+    }
+    
+    // MARK: - Validation Methods
+    private func validateLoginEmail(_ email: String) {
+        if email.isEmpty {
+            loginEmailError = nil
+        } else if !isValidEmail(email) {
+            loginEmailError = "请输入有效的邮箱地址"
+        } else {
+            loginEmailError = nil
+        }
+    }
+    
+    private func validateLoginPassword(_ password: String) {
+        if password.isEmpty {
+            loginPasswordError = nil
+        } else if password.count < 6 {
+            loginPasswordError = "密码至少需要6个字符"
+        } else {
+            loginPasswordError = nil
+        }
+    }
+    
+    private func validateUsername(_ username: String) {
+        if username.isEmpty {
+            registerUsernameError = nil
+        } else if username.count < 3 {
+            registerUsernameError = "用户名至少需要3个字符"
+        } else if username.count > 20 {
+            registerUsernameError = "用户名不能超过20个字符"
+        } else if !isValidUsername(username) {
+            registerUsernameError = "用户名只能包含字母、数字和下划线"
+        } else {
+            registerUsernameError = nil
+        }
+    }
+    
+    private func validateRegisterEmail(_ email: String) {
+        if email.isEmpty {
+            registerEmailError = nil
+        } else if !isValidEmail(email) {
+            registerEmailError = "请输入有效的邮箱地址"
+        } else {
+            registerEmailError = nil
+        }
+    }
+    
+    private func validateRegisterPassword(_ password: String) {
+        if password.isEmpty {
+            registerPasswordError = nil
+        } else if password.count < 8 {
+            registerPasswordError = "密码至少需要8个字符"
+        } else if !isValidPassword(password) {
+            registerPasswordError = "密码必须包含字母和数字"
+        } else {
+            registerPasswordError = nil
+        }
+    }
+    
+    private func validateConfirmPassword(_ password: String, _ confirmPassword: String) {
+        if confirmPassword.isEmpty {
+            confirmPasswordError = nil
+        } else if password != confirmPassword {
+            confirmPasswordError = "两次输入的密码不一致"
+        } else {
+            confirmPasswordError = nil
+        }
+    }
+    
+    // MARK: - Helper Methods
+    private func isValidEmail(_ email: String) -> Bool {
+        let emailRegex = "[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,64}"
+        let emailPredicate = NSPredicate(format: "SELF MATCHES %@", emailRegex)
+        return emailPredicate.evaluate(with: email)
+    }
+    
+    private func isValidUsername(_ username: String) -> Bool {
+        let usernameRegex = "^[a-zA-Z0-9_]+$"
+        let usernamePredicate = NSPredicate(format: "SELF MATCHES %@", usernameRegex)
+        return usernamePredicate.evaluate(with: username)
+    }
+    
+    private func isValidPassword(_ password: String) -> Bool {
+        let hasLetter = password.rangeOfCharacter(from: .letters) != nil
+        let hasNumber = password.rangeOfCharacter(from: .decimalDigits) != nil
+        return hasLetter && hasNumber
+    }
+    
+    // MARK: - Auth Actions
+    func login() {
+        guard isLoginFormValid else {
+            errorMessage = "请填写完整的登录信息"
+            return
+        }
+        
+        isLoading = true
+        errorMessage = nil
+        
+        // 使用修复的登录请求结构
+        let request = FixedLoginRequest(
+            email: loginEmail.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: loginPassword,
+            captcha: nil, // 暂时设为nil，后续可以添加验证码功能
+            captchaId: nil
+        )
+        
+        // 直接使用NetworkService进行登录
+        let networkRequest = FixedAuthRequest.login(request)
+        NetworkService.shared.request(networkRequest, responseType: FixedAuthResponse.self)
+            .receive(on: DispatchQueue.main)
+            .sink(
+                receiveCompletion: { [weak self] completion in
+                    self?.isLoading = false
+                    
+                    if case .failure(let error) = completion {
+                        self?.handleAuthError(error)
+                    }
+                },
+                receiveValue: { [weak self] response in
+                    if let authData = response.data {
+                        self?.handleFixedSuccessfulAuth(authData)
+                    } else {
+                        self?.errorMessage = response.message ?? "登录失败"
+                    }
+                    self?.clearLoginForm()
+                }
+            )
+            .store(in: &cancellables)
+    }
+    
+    func register() {
+        guard isRegisterFormValid else {
+            errorMessage = "请填写完整的注册信息"
+            return
+        }
+        
+        isLoading = true
+        errorMessage = nil
+        
+        let request = RegisterRequest(
+            username: registerUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+            email: registerEmail.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: registerPassword
+        )
+        
+        apiService.register(request)
+            .receive(on: DispatchQueue.main)
+            .sink(
+                receiveCompletion: { [weak self] completion in
+                    self?.isLoading = false
+                    
+                    if case .failure(let error) = completion {
+                        self?.handleAuthError(error)
+                    }
+                },
+                receiveValue: { [weak self] response in
+                    let user = response.data
+                    self?.handleSuccessfulAuth(user)
+                    self?.clearRegisterForm()
+                }
+            )
+            .store(in: &cancellables)
+    }
+    
+    func logout() {
+        isLoading = true
+        
+        apiService.logout()
+            .receive(on: DispatchQueue.main)
+            .sink(
+                receiveCompletion: { [weak self] completion in
+                    self?.isLoading = false
+                    
+                    // 无论API调用是否成功，都清除本地token
+                    self?.tokenManager.logout()
+                    self?.clearAllForms()
+                },
+                receiveValue: { _ in
+                    // API调用成功
+                }
+            )
+            .store(in: &cancellables)
+    }
+    
+    // MARK: - Helper Methods
+    private func handleSuccessfulAuth(_ user: User) {
+        // 从用户信息中获取或创建默认的认证数据
+        tokenManager.saveUser(user)
+        
+        // 注意：由于现在的API响应只返回用户信息，
+        // 我们假设认证已经在HTTP层面处理完成
+        // 这里创建一个默认的access token（实际应用中可能需要调整）
+        let defaultAccessToken = "user_\(user.id)_\(user.username)"
+        tokenManager.saveTokens(
+            accessToken: defaultAccessToken,
+            refreshToken: "", // 如果没有refresh token
+            expiresIn: 3600 // 默认1小时
+        )
+        
+        errorMessage = nil
+    }
+    
+    // MARK: - 修复的认证成功处理
+    private func handleFixedSuccessfulAuth(_ authData: FixedAuthData) {
+        // 保存真实的JWT token
+        tokenManager.saveTokens(
+            accessToken: authData.token,
+            refreshToken: authData.refreshToken ?? "",
+            expiresIn: authData.expiresIn ?? 3600
+        )
+        
+        // 保存用户信息
+        tokenManager.saveUser(authData.user)
+        
+        errorMessage = nil
+    }
+    
+    private func handleAuthError(_ error: NetworkError) {
+        switch error {
+        case .unauthorized:
+            errorMessage = "用户名或密码错误"
+        case .serverError(let code, let message):
+            if code == 400 {
+                errorMessage = message ?? "请求参数错误"
+            } else if code == 409 {
+                errorMessage = "用户已存在"
+            } else {
+                errorMessage = message ?? "服务器错误"
+            }
+        case .networkUnavailable:
+            errorMessage = "网络连接失败，请检查网络设置"
+        case .timeout:
+            errorMessage = "请求超时，请重试"
+        default:
+            errorMessage = error.localizedDescription
+        }
+    }
+    
+    private func clearLoginForm() {
+        loginEmail = ""
+        loginPassword = ""
+        loginEmailError = nil
+        loginPasswordError = nil
+    }
+    
+    private func clearRegisterForm() {
+        registerUsername = ""
+        registerEmail = ""
+        registerPassword = ""
+        confirmPassword = ""
+        acceptTerms = false
+        registerUsernameError = nil
+        registerEmailError = nil
+        registerPasswordError = nil
+        confirmPasswordError = nil
+    }
+    
+    private func clearAllForms() {
+        clearLoginForm()
+        clearRegisterForm()
+        errorMessage = nil
+    }
+    
+    // MARK: - Form Reset
+    func resetLoginForm() {
+        clearLoginForm()
+        errorMessage = nil
+    }
+    
+    func resetRegisterForm() {
+        clearRegisterForm()
+        errorMessage = nil
+    }
+    
+    func clearError() {
+        errorMessage = nil
+    }
+    
+    // MARK: - 验证码功能
+    func loadCaptcha() -> AnyPublisher<CaptchaData, NetworkError> {
+        let networkRequest = FixedAuthRequest.getCaptcha
+        return NetworkService.shared.request(networkRequest, responseType: CaptchaResponse.self)
+            .compactMap { response in
+                if response.success {
+                    return response.data
+                } else {
+                    return nil
+                }
+            }
+            .eraseToAnyPublisher()
+    }
+    
+    // MARK: - User Profile Management
+    var user: User? {
+        return currentUser
+    }
+    
+    @MainActor
+    func updateProfile(username: String, email: String) async throws {
+        isLoading = true
+        errorMessage = nil
+        
+        do {
+            let updateData = UpdateProfileRequest(
+                username: username,
+                email: email,
+                avatar: currentUser?.avatar
+            )
+            
+            // 使用异步方式处理 Publisher
+            let updatedUserResponse = try await withCheckedThrowingContinuation { continuation in
+                apiService.updateProfile(updateData)
+                    .sink(
+                        receiveCompletion: { completion in
+                            if case .failure(let error) = completion {
+                                continuation.resume(throwing: error)
+                            }
+                        },
+                        receiveValue: { response in
+                            continuation.resume(returning: response)
+                        }
+                    )
+                    .store(in: &cancellables)
+            }
+            
+            // 更新本地用户信息
+            currentUser = updatedUserResponse.data
+            
+            Logger.shared.info("用户信息更新成功")
+            
+        } catch let error as NetworkError {
+            handleAuthError(error)
+            throw error
+        } catch {
+            let networkError = NetworkError.unknown(error)
+            handleAuthError(networkError)
+            throw networkError
+        }
+        
+        isLoading = false
+    }
+    
+    @MainActor
+    func changePassword(currentPassword: String, newPassword: String) async throws {
+        isLoading = true
+        errorMessage = nil
+        
+        do {
+            let changePasswordData = ChangePasswordRequest(
+                currentPassword: currentPassword,
+                newPassword: newPassword
+            )
+            
+            // 使用异步方式处理 Publisher
+            _ = try await withCheckedThrowingContinuation { continuation in
+                apiService.changePassword(changePasswordData)
+                    .sink(
+                        receiveCompletion: { completion in
+                            if case .failure(let error) = completion {
+                                continuation.resume(throwing: error)
+                            } else {
+                                continuation.resume()
+                            }
+                        },
+                        receiveValue: { response in
+                            continuation.resume()
+                        }
+                    )
+                    .store(in: &cancellables)
+            }
+            
+            Logger.shared.info("密码修改成功")
+            
+        } catch let error as NetworkError {
+            handleAuthError(error)
+            throw error
+        } catch {
+            let networkError = NetworkError.unknown(error)
+            handleAuthError(networkError)
+            throw networkError
+        }
+
+        isLoading = false
+    }
+}
+
+// MARK: - 修复的认证请求
+enum FixedAuthRequest: NetworkRequest {
+    case login(FixedLoginRequest)
+    case getCaptcha
+    
+    var path: String {
+        switch self {
+        case .login:
+            return "/auth/login"
+        case .getCaptcha:
+            return "/auth/captcha"
+        }
+    }
+    
+    var method: HTTPMethod {
+        switch self {
+        case .login:
+            return .POST
+        case .getCaptcha:
+            return .GET
+        }
+    }
+    
+    var parameters: [String: Any]? {
+        return nil
+    }
+    
+    var body: Data? {
+        switch self {
+        case .login(let request):
+            return try? JSONEncoder().encode(request)
+        case .getCaptcha:
+            return nil
+        }
+    }
+    
+    var headers: [String: String]? {
+        return [
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        ]
+    }
+    
+    var baseURL: String {
+        return AppConfig.API.baseURL
+    }
+    
+    var timeout: TimeInterval {
+        return 30.0
+    }
+}

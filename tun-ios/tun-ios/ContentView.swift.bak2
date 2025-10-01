@@ -1,0 +1,127 @@
+//
+//  ContentView.swift
+//  tun-ios
+//
+//  Created by Apple on 2025/9/8.
+//
+
+import SwiftUI
+
+struct ContentView: View {
+    @StateObject private var authViewModel = AuthViewModel()
+    @StateObject private var itemViewModel = ItemViewModel()
+    @StateObject private var aiViewModel = AIViewModel()
+    @StateObject private var orderImportViewModel = OrderImportViewModel()
+    
+    var body: some View {
+        Group {
+            if authViewModel.isAuthenticated {
+                MainTabView()
+                    .environmentObject(authViewModel)
+                    .environmentObject(itemViewModel)
+                    .environmentObject(aiViewModel)
+                    .environmentObject(orderImportViewModel)
+            } else {
+                LoginView()
+                    .environmentObject(authViewModel)
+            }
+        }
+        .onAppear {
+            // Authentication status is automatically observed through TokenManager
+        }
+    }
+}
+
+struct MainTabView: View {
+    @EnvironmentObject var authViewModel: AuthViewModel
+    @EnvironmentObject var itemViewModel: ItemViewModel
+    @EnvironmentObject var aiViewModel: AIViewModel
+    
+    @State private var selectedTab = 0
+    @State private var navigationToItemId: String? = nil
+    @State private var showingItemDetail = false
+    
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            // 物品管理
+            NavigationView {
+                ItemListView()
+                    .environmentObject(itemViewModel)
+            }
+            .tabItem {
+                Image(systemName: "cube.box")
+                Text("物品")
+            }
+            .tag(0)
+            
+            // AI识别
+            NavigationView {
+                AIRecognitionView()
+                    .environmentObject(aiViewModel)
+                    .environmentObject(orderImportViewModel)
+                    .environmentObject(itemViewModel)
+            }
+            .tabItem {
+                Image(systemName: "camera.viewfinder")
+                Text("AI识别")
+            }
+            .tag(1)
+            
+            
+            // 订单导入
+            NavigationView {
+                OrderImportView()
+                    .environmentObject(orderImportViewModel)
+            }
+            .tabItem {
+                Image(systemName: "doc.text.badge.plus")
+                Text("订单导入")
+            }
+            .tag(4)
+            
+            // 统计分析
+            NavigationView {
+                StatisticsView()
+                    .environmentObject(itemViewModel)
+            }
+            .tabItem {
+                Image(systemName: "chart.bar")
+                Text("统计")
+            }
+            .tag(4)
+            
+            // 设置
+            NavigationView {
+                SettingsView()
+                    .environmentObject(authViewModel)
+            }
+            .tabItem {
+                Image(systemName: "gear")
+                Text("设置")
+            }
+            .tag(4)
+        }
+        .accentColor(.blue)
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("NavigateToItemDetail"))) { notification in
+            if let itemId = notification.userInfo?["itemId"] as? String {
+                navigationToItemId = itemId
+                selectedTab = 0 // 切换到物品tab
+                showingItemDetail = true
+            }
+        }
+        .sheet(isPresented: $showingItemDetail) {
+            if let itemIdString = navigationToItemId,
+               let itemId = Int(itemIdString),
+               let item = itemViewModel.items.first(where: { $0.id == itemId }) {
+                NavigationView {
+                    ItemDetailView(item: item)
+                        .environmentObject(itemViewModel)
+                }
+            }
+        }
+    }
+}
+
+#Preview {
+    ContentView()
+}

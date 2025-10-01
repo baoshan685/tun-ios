@@ -1,0 +1,364 @@
+//
+//  TokenManager.swift
+//  tun-ios
+//
+//  Created by Assistant on 2025-01-17.
+//
+
+import Foundation
+import Security
+import Combine
+
+// MARK: - Network Types (临时定义，避免循环导入)
+protocol NetworkRequest {
+    var path: String { get }
+    var method: String { get }
+    var parameters: [String: Any]? { get }
+    var body: Data? { get }
+    var headers: [String: String]? { get }
+}
+
+enum HTTPMethod: String {
+    case GET = "GET"
+    case POST = "POST"
+    case PUT = "PUT"
+    case DELETE = "DELETE"
+    case PATCH = "PATCH"
+}
+
+enum NetworkError: Error, LocalizedError {
+    case invalidURL
+    case noData
+    case decodingError(Error)
+    case encodingError(Error)
+    case serverError(Int, String?)
+    case unauthorized
+    case networkUnavailable
+    case timeout
+    case unknown(Error)
+    
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "无效的URL"
+        case .noData: return "没有数据"
+        case .decodingError(let error): return "数据解析错误: \(error.localizedDescription)"
+        case .encodingError(let error): return "数据编码错误: \(error.localizedDescription)"
+        case .serverError(let code, let message): return "服务器错误 (\(code)): \(message ?? "未知错误")"
+        case .unauthorized: return "未授权访问"
+        case .networkUnavailable: return "网络不可用"
+        case .timeout: return "请求超时"
+        case .unknown(let error): return "未知错误: \(error.localizedDescription)"
+        }
+    }
+}
+
+class NetworkService {
+    static let shared = NetworkService()
+    
+    func request<T: Codable>(_ request: NetworkRequest, responseType: T.Type) -> AnyPublisher<T, NetworkError> {
+        return Fail(error: NetworkError.invalidURL).eraseToAnyPublisher()
+    }
+}
+
+import Foundation
+import Security
+import Combine
+
+// MARK: - Keychain Helper
+class KeychainHelper {
+    static let shared = KeychainHelper()
+    
+    private init() {}
+    
+    private let service = "com.tun-ios.tokens"
+    
+    func save(_ data: Data, for key: String) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecValueData as String: data
+        ]
+        
+        // 删除现有项目
+        SecItemDelete(query as CFDictionary)
+        
+        // 添加新项目
+        let status = SecItemAdd(query as CFDictionary, nil)
+        return status == errSecSuccess
+    }
+    
+    func load(for key: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        
+        if status == errSecSuccess {
+            return result as? Data
+        }
+        return nil
+    }
+    
+    func delete(for key: String) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key
+        ]
+        
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess
+    }
+}
+
+// MARK: - Token Manager
+class TokenManager: ObservableObject {
+    static let shared = TokenManager()
+    
+    private init() {
+        loadTokensFromKeychain()
+    }
+    
+    // MARK: - Published Properties
+    @Published var isAuthenticated: Bool = false
+    @Published var currentUser: User?
+    
+    // MARK: - Private Properties
+    private let keychain = KeychainHelper.shared
+    private let accessTokenKey = "access_token"
+    private let refreshTokenKey = "refresh_token"
+    private let userDataKey = "user_data"
+    
+    private var _accessToken: String?
+    private var _refreshToken: String?
+    private var tokenExpirationDate: Date?
+    
+    private var cancellables = Set<AnyCancellable>()
+    
+    // MARK: - Public Properties
+    var accessToken: String? {
+        return _accessToken
+    }
+    
+    var refreshToken: String? {
+        return _refreshToken
+    }
+    
+    var isTokenValid: Bool {
+        guard let expirationDate = tokenExpirationDate else {
+            return _accessToken != nil
+        }
+        return Date() < expirationDate
+    }
+    
+    var isTokenExpiringSoon: Bool {
+        guard let expirationDate = tokenExpirationDate else {
+            return false
+        }
+        // 如果token在5分钟内过期，认为即将过期
+        return Date().addingTimeInterval(300) >= expirationDate
+    }
+    
+    // MARK: - Token Management
+    func saveTokens(accessToken: String, refreshToken: String, expiresIn: Int? = nil) {
+        self._accessToken = accessToken
+        self._refreshToken = refreshToken
+        
+        // 计算过期时间
+        if let expiresIn = expiresIn {
+            self.tokenExpirationDate = Date().addingTimeInterval(TimeInterval(expiresIn))
+        }
+        
+        // 保存到Keychain
+        if let accessTokenData = accessToken.data(using: .utf8) {
+            _ = keychain.save(accessTokenData, for: accessTokenKey)
+        }
+        
+        if let refreshTokenData = refreshToken.data(using: .utf8) {
+            _ = keychain.save(refreshTokenData, for: refreshTokenKey)
+        }
+        
+        // 保存过期时间
+        if let expirationDate = tokenExpirationDate {
+            let expirationData = try? JSONEncoder().encode(expirationDate)
+            if let data = expirationData {
+                _ = keychain.save(data, for: "token_expiration")
+            }
+        }
+        
+        DispatchQueue.main.async {
+            self.isAuthenticated = true
+        }
+    }
+    
+    func saveUser(_ user: User) {
+        self.currentUser = user
+        
+        // 保存用户数据到Keychain
+        if let userData = try? JSONEncoder().encode(user) {
+            _ = keychain.save(userData, for: userDataKey)
+        }
+    }
+    
+    func clearTokens() {
+        self._accessToken = nil
+        self._refreshToken = nil
+        self.tokenExpirationDate = nil
+        self.currentUser = nil
+        
+        // 从Keychain删除
+        _ = keychain.delete(for: accessTokenKey)
+        _ = keychain.delete(for: refreshTokenKey)
+        _ = keychain.delete(for: userDataKey)
+        _ = keychain.delete(for: "token_expiration")
+        
+        DispatchQueue.main.async {
+            self.isAuthenticated = false
+        }
+    }
+    
+    private func loadTokensFromKeychain() {
+        // 加载access token
+        if let accessTokenData = keychain.load(for: accessTokenKey),
+           let accessToken = String(data: accessTokenData, encoding: .utf8) {
+            self._accessToken = accessToken
+        }
+        
+        // 加载refresh token
+        if let refreshTokenData = keychain.load(for: refreshTokenKey),
+           let refreshToken = String(data: refreshTokenData, encoding: .utf8) {
+            self._refreshToken = refreshToken
+        }
+        
+        // 加载过期时间
+        if let expirationData = keychain.load(for: "token_expiration"),
+           let expirationDate = try? JSONDecoder().decode(Date.self, from: expirationData) {
+            self.tokenExpirationDate = expirationDate
+        }
+        
+        // 加载用户数据
+        if let userData = keychain.load(for: userDataKey),
+           let user = try? JSONDecoder().decode(User.self, from: userData) {
+            self.currentUser = user
+        }
+        
+        // 检查认证状态
+        DispatchQueue.main.async {
+            self.isAuthenticated = self._accessToken != nil && self.isTokenValid
+        }
+    }
+    
+    // MARK: - Token Refresh
+    func refreshTokenIfNeeded() -> AnyPublisher<Bool, Never> {
+        guard _refreshToken != nil else {
+            return Just(false).eraseToAnyPublisher()
+        }
+        
+        // 如果token还有效且不即将过期，不需要刷新
+        if isTokenValid && !isTokenExpiringSoon {
+            return Just(true).eraseToAnyPublisher()
+        }
+        
+        return refreshTokens()
+            .map { _ in true }
+            .catch { _ in Just(false) }
+            .eraseToAnyPublisher()
+    }
+    
+    private func refreshTokens() -> AnyPublisher<AuthResponse, NetworkError> {
+        guard let refreshToken = _refreshToken else {
+            return Fail(error: NetworkError.unauthorized)
+                .eraseToAnyPublisher()
+        }
+        
+        let request = RefreshTokenRequest(refreshToken: refreshToken)
+        let apiRequest = AuthAPIRequest.refreshToken(request)
+        
+        return NetworkService.shared.request(apiRequest, responseType: AuthResponse.self)
+            .handleEvents(receiveOutput: { [weak self] response in
+                if let authData = response.data {
+                    self?.saveTokens(
+                        accessToken: authData.accessToken,
+                        refreshToken: authData.refreshToken ?? "",
+                        expiresIn: authData.expiresIn
+                    )
+                    
+                    self?.saveUser(authData.user)
+                }
+            }, receiveCompletion: { [weak self] completion in
+                if case .failure = completion {
+                    // 刷新失败，清除所有token
+                    self?.clearTokens()
+                }
+            })
+            .eraseToAnyPublisher()
+    }
+    
+    // MARK: - Auto Refresh Timer
+    func startAutoRefreshTimer() {
+        // 每5分钟检查一次token状态
+        Timer.publish(every: 300, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                guard let self = self else { return }
+                self.refreshTokenIfNeeded()
+                    .sink { success in
+                        if !success {
+                            print("Token自动刷新失败")
+                        }
+                    }
+                    .store(in: &self.cancellables)
+            }
+            .store(in: &self.cancellables)
+    }
+    
+    // MARK: - Logout
+    func logout() {
+        // 可以在这里调用logout API
+        clearTokens()
+    }
+}
+
+// MARK: - Auth API Request
+enum AuthAPIRequest: NetworkRequest {
+    case refreshToken(RefreshTokenRequest)
+    
+    var path: String {
+        switch self {
+        case .refreshToken:
+            return "/auth/refresh"
+        }
+    }
+    
+    var method: HTTPMethod {
+        switch self {
+        case .refreshToken:
+            return .POST
+        }
+    }
+    
+    var parameters: [String: Any]? {
+        return nil
+    }
+    
+    var body: Data? {
+        switch self {
+        case .refreshToken(let request):
+            return try? JSONEncoder().encode(request)
+        }
+    }
+    
+    var headers: [String: String]? {
+        return [
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        ]
+    }
+}
